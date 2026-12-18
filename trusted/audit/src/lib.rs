@@ -23,8 +23,9 @@ mod miri_pin;
 mod repo_audit;
 
 pub use cargo_anneal::{
-    AdmittedToolchain, Failure, IR_PARTS, ImportEdge, Json, LOCKED_LEAN_RUNTIMES,
-    LOCKED_LEAN_SHA256, LOCKED_LEAN_X86_64_LINUX_RUNTIME_LIBS, LOCKED_LEAN_X86_64_LINUX_SHA256,
+    AdmittedToolchain, Failure, IR_PARTS, ImportEdge, Json, LOCKED_COMPATIBLE_LEAN_SHA256,
+    LOCKED_LEAN_RUNTIMES, LOCKED_LEAN_SHA256, LOCKED_LEAN_X86_64_LINUX_RUNTIME_LIBS,
+    LOCKED_LEAN_X86_64_LINUX_SHA256,
     ModuleArtifacts,
     OLEAN_PARTS, PARTS, TOOLCHAIN, TargetAuditRequest, TargetBindings, TargetModule, TargetRole,
     bundle, default_lean_path, is_clean_relative_path, is_lean_ident, is_sha256_hex, regular,

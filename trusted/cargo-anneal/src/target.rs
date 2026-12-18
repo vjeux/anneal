@@ -3995,6 +3995,72 @@ exit 4
         checker.admit_libraries([root.to_owned()])
     }
 
+    /// Pinned admission accepts a `bin/lean` whose digest
+    /// `compatible_distributions` pins for the exact version string it prints,
+    /// and refuses malformed compatible entries and digests pinned for another
+    /// version string.
+    #[test]
+    fn tool_admission_admits_compatible_distribution_digest() {
+        let toolchain = Toolchain::new();
+        let lock_path = toolchain.root.join("trusted/lean/foundation-lock.json");
+        let original: Json = serde_json::from_slice(&fs::read(&lock_path).unwrap()).unwrap();
+        let stub_sha = sha256_file(&toolchain.lean, "fixture").unwrap();
+        let other_version = "Lean (version 4.35.0, other-triple, commit 0, Release)";
+        let write_lock = |distributions: Json, compatible: Json| {
+            let mut lock = original.clone();
+            lock["distributions"] = distributions;
+            lock["compatible_distributions"] = compatible;
+            fs::write(&lock_path, lock.to_string()).unwrap();
+        };
+        let reference_sha = "e".repeat(64);
+
+        // The stub's digest pinned only as a compatible distribution of the
+        // version string it prints is admitted.
+        write_lock(json!({VERSION: reference_sha}), json!({VERSION: [stub_sha]}));
+        let mut checker = toolchain.checker();
+        let admitted = checker.tool_admission().unwrap();
+        assert_eq!(admitted.lean_sha256, stub_sha);
+        assert_eq!(admitted.version, VERSION);
+
+        let schema_error = Failure::new(2, "lock", "unsupported lock/toolchain schema");
+        for (case, distributions, compatible) in [
+            (
+                "version absent from distributions",
+                json!({VERSION: reference_sha}),
+                json!({other_version: [stub_sha]}),
+            ),
+            ("empty digest list", json!({VERSION: reference_sha}), json!({VERSION: []})),
+            (
+                "malformed digest",
+                json!({VERSION: reference_sha}),
+                json!({VERSION: ["z".repeat(64)]}),
+            ),
+            (
+                "digest also pinned as a distribution",
+                json!({VERSION: stub_sha}),
+                json!({VERSION: [stub_sha]}),
+            ),
+            (
+                "duplicate compatible digest",
+                json!({VERSION: reference_sha, other_version: "f".repeat(64)}),
+                json!({VERSION: [stub_sha], other_version: [stub_sha]}),
+            ),
+        ] {
+            write_lock(distributions, compatible);
+            assert_eq!(toolchain.checker().tool_admission().unwrap_err(), schema_error, "{case}");
+        }
+
+        // A digest pinned as compatible for another version string is refused
+        // once the binary reports its own version.
+        write_lock(
+            json!({VERSION: reference_sha, other_version: "f".repeat(64)}),
+            json!({other_version: [stub_sha]}),
+        );
+        let err = toolchain.checker().tool_admission().unwrap_err();
+        assert_eq!((err.code, err.phase.as_str()), (2, "toolchain"));
+        assert!(err.message.contains("Lean binary SHA-256 mismatch for"), "{err}");
+    }
+
     /// Tool admission validates the 4-line sysroot lock against all four
     /// `Init`/`Std` directory trees before any target input.
     #[test]

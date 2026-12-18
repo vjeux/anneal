@@ -319,9 +319,47 @@ pub(crate) struct FoundationLock {
     pub schema: i64,
     pub toolchain: String,
     pub distributions: BTreeMap<String, String>,
+    /// Pins, per `distributions` version string, the `bin/lean` digests of
+    /// compatible reimplementations that print that exact version string
+    /// (`--version`) and run in that distribution's sysroot, reading its
+    /// authenticated `.olean` files (see [`LOCKED_COMPATIBLE_LEAN_SHA256`]).
+    #[serde(default)]
+    pub compatible_distributions: BTreeMap<String, Vec<String>>,
     pub modules: BTreeMap<String, FoundationModuleRecord>,
     pub graph: BTreeMap<String, Vec<ImportEdge>>,
     pub axioms: Vec<(String, String)>,
+}
+
+impl FoundationLock {
+    /// Returns `true` when every compatible distribution names a
+    /// `distributions` version string with at least one well-formed digest
+    /// and no digest is pinned twice (across both maps).
+    pub(crate) fn compatible_distributions_well_formed(&self) -> bool {
+        let mut seen: BTreeSet<String> =
+            self.distributions.values().map(|s| s.to_ascii_lowercase()).collect();
+        self.compatible_distributions.iter().all(|(version, digests)| {
+            self.distributions.contains_key(version)
+                && !digests.is_empty()
+                && digests.iter().all(|s| is_sha256_hex(s) && seen.insert(s.to_ascii_lowercase()))
+        })
+    }
+
+    /// Returns `true` when `sha` is the pinned `bin/lean` digest of a
+    /// reference or compatible distribution.
+    pub(crate) fn pins_lean_digest(&self, sha: &str) -> bool {
+        self.distributions.values().any(|s| s.eq_ignore_ascii_case(sha))
+            || self.compatible_distributions.values().flatten().any(|s| s.eq_ignore_ascii_case(sha))
+    }
+
+    /// Returns the digest pinned for `version` (by `distributions` or
+    /// `compatible_distributions`) that equals `sha`, if any.
+    pub(crate) fn pinned_lean_digest_for(&self, version: &str, sha: &str) -> Option<&String> {
+        self.distributions
+            .get(version)
+            .into_iter()
+            .chain(self.compatible_distributions.get(version).into_iter().flatten())
+            .find(|s| s.eq_ignore_ascii_case(sha))
+    }
 }
 
 /// Stores the 4-tree recursive SHA-256 sysroot lock loaded from
@@ -2051,6 +2089,25 @@ where
 pub const LOCKED_LEAN_X86_64_LINUX_SHA256: &str =
     "bf8d54e4714cc4b03d3f6bb34c83b7202b87e49c8bfcbff6895c085bb90ceb38";
 
+/// SHA-256 digest of the pinned slean `bin/lean` for `x86_64-unknown-linux-gnu`
+/// (`foundation-lock.json` `compatible_distributions`).
+///
+/// slean (<https://github.com/vjeux/slean>) is a Rust reimplementation of
+/// Lean 4 whose `lean` prints the reference distribution's exact `--version`
+/// string and reads that distribution's `.olean` files. This digest is the
+/// `bin/lean` inside the `v4.35.0-slean.1.6.0` release archive
+/// (`slean-4.35.0-slean.1.6.0-linux.tar.zst`); it runs as `<prefix>/bin/lean`
+/// in the Anneal toolchain's own Lean 4.35.0 sysroot, whose foundation modules,
+/// `Init`/`Std`/`Lean` manifest, runtime libraries, and comparator binaries
+/// stay authenticated exactly as for the reference binary
+/// ([`LOCKED_LEAN_RUNTIMES`]).
+pub const LOCKED_SLEAN_X86_64_LINUX_SHA256: &str =
+    "9da8a5cba9b47d5d841ffcf4eef532f4124d2b79e7c19aac5f05dd46d4bd8a73";
+
+/// Lists the pinned SHA-256 digests of compatible `bin/lean` reimplementations
+/// from `trusted/lean/foundation-lock.json` `compatible_distributions`.
+pub const LOCKED_COMPATIBLE_LEAN_SHA256: [&str; 1] = [LOCKED_SLEAN_X86_64_LINUX_SHA256];
+
 /// SHA-256 digest of the pinned `leanprover/lean4:v4.35.0` `bin/lean` stub for
 /// `aarch64-unknown-linux-gnu` (`foundation-lock.json` `distributions`).
 pub const LOCKED_LEAN_AARCH64_LINUX_SHA256: &str =
@@ -2328,11 +2385,20 @@ pub struct LockedLeanRuntime {
 }
 
 /// Lists the runtime shared-library catalogs of every pinned Lean
-/// distribution in [`LOCKED_LEAN_SHA256`].
-pub const LOCKED_LEAN_RUNTIMES: [LockedLeanRuntime; 4] = [
+/// distribution in [`LOCKED_LEAN_SHA256`] and [`LOCKED_COMPATIBLE_LEAN_SHA256`].
+pub const LOCKED_LEAN_RUNTIMES: [LockedLeanRuntime; 5] = [
     LockedLeanRuntime {
         triple: "x86_64-unknown-linux-gnu",
         lean_sha256: LOCKED_LEAN_X86_64_LINUX_SHA256,
+        required: REQUIRED_LEAN_X86_64_LINUX_RUNTIME_LIBS,
+        libs: LOCKED_LEAN_X86_64_LINUX_RUNTIME_LIBS,
+        comparator: LOCKED_LEAN_X86_64_LINUX_COMPARATOR,
+    },
+    // slean runs in the reference distribution's sysroot, so its catalog is
+    // that distribution's: the same runtime libraries and comparator binaries.
+    LockedLeanRuntime {
+        triple: "x86_64-unknown-linux-gnu",
+        lean_sha256: LOCKED_SLEAN_X86_64_LINUX_SHA256,
         required: REQUIRED_LEAN_X86_64_LINUX_RUNTIME_LIBS,
         libs: LOCKED_LEAN_X86_64_LINUX_RUNTIME_LIBS,
         comparator: LOCKED_LEAN_X86_64_LINUX_COMPARATOR,
@@ -2534,6 +2600,65 @@ pub fn verify_sysroot_runtime_libs_for_sha(
         }
     }
     Ok(true)
+}
+
+#[cfg(test)]
+mod compatible_distribution_tests {
+    use super::*;
+
+    const VERSION: &str = "Lean (version 4.35.0, x86_64-unknown-linux-gnu, commit c, Release)";
+    const OTHER: &str = "Lean (version 4.35.0, aarch64-unknown-linux-gnu, commit c, Release)";
+
+    fn lock(compatible: &[(&str, &[&str])]) -> FoundationLock {
+        FoundationLock {
+            schema: 1,
+            toolchain: TOOLCHAIN.to_owned(),
+            distributions: [(VERSION, "a".repeat(64)), (OTHER, "b".repeat(64))]
+                .into_iter()
+                .map(|(k, v)| (k.to_owned(), v))
+                .collect(),
+            compatible_distributions: compatible
+                .iter()
+                .map(|(k, v)| (k.to_string(), v.iter().map(|s| s.to_string()).collect()))
+                .collect(),
+            modules: BTreeMap::new(),
+            graph: BTreeMap::new(),
+            axioms: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn compatible_digest_is_pinned_only_for_its_version() {
+        let c = "c".repeat(64);
+        let lock = lock(&[(VERSION, &[&c])]);
+        assert!(lock.compatible_distributions_well_formed());
+        assert!(lock.pins_lean_digest(&c));
+        assert!(lock.pins_lean_digest(&"A".repeat(64)));
+        assert!(!lock.pins_lean_digest(&"d".repeat(64)));
+        assert_eq!(lock.pinned_lean_digest_for(VERSION, &c.to_ascii_uppercase()), Some(&c));
+        assert_eq!(lock.pinned_lean_digest_for(VERSION, &"a".repeat(64)), Some(&"a".repeat(64)));
+        assert_eq!(lock.pinned_lean_digest_for(OTHER, &c), None);
+        assert_eq!(lock.pinned_lean_digest_for("unknown", &c), None);
+    }
+
+    #[test]
+    fn malformed_compatible_distributions_are_rejected() {
+        let c = "c".repeat(64);
+        let a = "a".repeat(64);
+        let bad = "z".repeat(64);
+        assert!(lock(&[]).compatible_distributions_well_formed());
+        for (case, compatible) in [
+            ("unknown version", vec![("unknown", vec![c.as_str()])]),
+            ("empty list", vec![(VERSION, vec![])]),
+            ("malformed digest", vec![(VERSION, vec![bad.as_str()])]),
+            ("reference digest", vec![(VERSION, vec![a.as_str()])]),
+            ("duplicate digest", vec![(VERSION, vec![c.as_str()]), (OTHER, vec![c.as_str()])]),
+        ] {
+            let entries: Vec<(&str, &[&str])> =
+                compatible.iter().map(|(k, v)| (*k, v.as_slice())).collect();
+            assert!(!lock(&entries).compatible_distributions_well_formed(), "{case}");
+        }
+    }
 }
 
 #[cfg(test)]

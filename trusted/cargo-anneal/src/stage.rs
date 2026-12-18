@@ -2451,6 +2451,7 @@ impl Checker {
             || parsed_lock.toolchain != TOOLCHAIN
             || parsed_lock.distributions.is_empty()
             || !parsed_lock.distributions.values().all(|s| is_sha256_hex(s))
+            || !parsed_lock.compatible_distributions_well_formed()
             || parsed_lock.modules.is_empty()
             || !parsed_lock.modules.keys().eq(parsed_lock.graph.keys())
         {
@@ -2473,7 +2474,7 @@ impl Checker {
         // inside the sandbox (matching unpinned mode) so no Lean binary or
         // unhashed shared library executes directly on the host.
         let lean_sha = sha256_file_deref(&self.lean, "toolchain")?;
-        if !parsed_lock.distributions.values().any(|s| s.eq_ignore_ascii_case(&lean_sha)) {
+        if !parsed_lock.pins_lean_digest(&lean_sha) {
             return Err(Failure::new(
                 2,
                 "toolchain",
@@ -2532,23 +2533,27 @@ impl Checker {
                 };
             let actual_version =
                 self.process("version", &["--version".to_string()])?.trim().to_string();
-            let Some(expected_lean_sha) = parsed_lock.distributions.get(&actual_version) else {
+            let Some(reference_lean_sha) = parsed_lock.distributions.get(&actual_version) else {
                 return Err(Failure::new(
                     2,
                     "toolchain",
                     format!("Lean version/commit differs from lock: {actual_version}"),
                 ));
             };
-            if !expected_lean_sha.eq_ignore_ascii_case(&lean_sha) {
+            // The reference distribution's digest, or a compatible
+            // distribution's pinned for this exact version string.
+            let Some(expected_lean_sha) =
+                parsed_lock.pinned_lean_digest_for(&actual_version, &lean_sha)
+            else {
                 return Err(Failure::new(
                     2,
                     "toolchain",
                     format!(
                         "Lean binary SHA-256 mismatch for {actual_version}: expected \
-                         {expected_lean_sha}, got {lean_sha}"
+                         {reference_lean_sha}, got {lean_sha}"
                     ),
                 ));
-            }
+            };
 
             let prefix_raw =
                 self.process("prefix", &["--print-prefix".to_string()])?.trim().to_string();
@@ -2619,7 +2624,7 @@ impl Checker {
         } else {
                 let (prefix, exec_lean) = resolve_static_toolchain(&self.lean)?;
                 let exec_sha = sha256_file_deref(&exec_lean, "toolchain")?;
-                if !parsed_lock.distributions.values().any(|s| s.eq_ignore_ascii_case(&exec_sha)) {
+                if !parsed_lock.pins_lean_digest(&exec_sha) {
                     return Err(Failure::new(
                         2,
                         "toolchain",
@@ -2665,25 +2670,30 @@ impl Checker {
                     .run_sandboxed_lean_query(&runtime, "version", &["--version".to_string()])?
                     .trim()
                     .to_string();
-                let Some(expected_lean_sha) = parsed_lock.distributions.get(&actual_version) else {
+                let Some(reference_lean_sha) = parsed_lock.distributions.get(&actual_version)
+                else {
                     return Err(Failure::new(
                         2,
                         "toolchain",
                         format!("Lean version/commit differs from lock: {actual_version}"),
                     ));
                 };
-                if !expected_lean_sha.eq_ignore_ascii_case(&lean_sha)
-                    || !expected_lean_sha.eq_ignore_ascii_case(&exec_sha)
-                {
+                // The reference distribution's digest, or a compatible
+                // distribution's pinned for this exact version string; the
+                // launcher and the resolved binary must both carry it.
+                let Some(expected_lean_sha) = parsed_lock
+                    .pinned_lean_digest_for(&actual_version, &exec_sha)
+                    .filter(|s| s.eq_ignore_ascii_case(&lean_sha))
+                else {
                     return Err(Failure::new(
                         2,
                         "toolchain",
                         format!(
                             "Lean binary SHA-256 mismatch for {actual_version}: expected \
-                             {expected_lean_sha}, got launcher={lean_sha}, resolved={exec_sha}"
+                             {reference_lean_sha}, got launcher={lean_sha}, resolved={exec_sha}"
                         ),
                     ));
-                }
+                };
                 let printed_prefix = self
                     .run_sandboxed_lean_query(&runtime, "prefix", &["--print-prefix".to_string()])?
                     .trim()

@@ -674,10 +674,11 @@ fn validates_and_rejects_alternate_foundation_theorem_proofs() {
     );
 }
 
-/// Keeps `LOCKED_LEAN_SHA256`, `LOCKED_LEAN_X86_64_LINUX_SHA256`, and
-/// `LOCKED_LEAN_RUNTIMES` synchronized with `foundation-lock.json`
-/// `distributions` binary digests, and validates runtime-library key hygiene
-/// for every pinned triple.
+/// Keeps `LOCKED_LEAN_SHA256`, `LOCKED_COMPATIBLE_LEAN_SHA256`,
+/// `LOCKED_LEAN_X86_64_LINUX_SHA256`, and `LOCKED_LEAN_RUNTIMES` synchronized
+/// with `foundation-lock.json` `distributions` and `compatible_distributions`
+/// binary digests, and validates runtime-library key hygiene for every pinned
+/// triple.
 #[test]
 fn locked_lean_sha256_matches_foundation_lock_distributions() {
     let lock_bytes = fs::read(repo_root().join("trusted/lean/foundation-lock.json")).unwrap();
@@ -688,6 +689,22 @@ fn locked_lean_sha256_matches_foundation_lock_distributions() {
     let actual: BTreeSet<String> =
         anneal_audit::LOCKED_LEAN_SHA256.iter().map(|s| s.to_ascii_lowercase()).collect();
     assert_eq!(actual, expected);
+    // `(version string, digest)` for every compatible distribution.
+    let compatible: Vec<(&String, String)> = lock["compatible_distributions"]
+        .as_object()
+        .unwrap()
+        .iter()
+        .flat_map(|(k, v)| {
+            v.as_array().unwrap().iter().map(move |d| (k, d.as_str().unwrap().to_ascii_lowercase()))
+        })
+        .collect();
+    let compatible_shas: BTreeSet<String> = compatible.iter().map(|(_, d)| d.clone()).collect();
+    let locked_compatible: BTreeSet<String> = anneal_audit::LOCKED_COMPATIBLE_LEAN_SHA256
+        .iter()
+        .map(|s| s.to_ascii_lowercase())
+        .collect();
+    assert_eq!(locked_compatible, compatible_shas);
+    assert!(compatible_shas.is_disjoint(&expected), "a digest is pinned twice");
 
     let x86_64_linux_sha = dists
         .iter()
@@ -701,13 +718,22 @@ fn locked_lean_sha256_matches_foundation_lock_distributions() {
         .iter()
         .map(|rt| rt.lean_sha256.to_ascii_lowercase())
         .collect();
-    assert_eq!(runtime_shas, expected, "every pinned distribution needs a runtime catalog");
+    assert_eq!(
+        runtime_shas,
+        expected.union(&compatible_shas).cloned().collect(),
+        "every pinned distribution needs a runtime catalog"
+    );
     for rt in &anneal_audit::LOCKED_LEAN_RUNTIMES {
-        let dist_sha = dists
-            .iter()
-            .find_map(|(k, v)| k.contains(rt.triple).then(|| v.as_str().unwrap()))
-            .unwrap_or_else(|| panic!("{} entry in foundation-lock.json distributions", rt.triple));
-        assert_eq!(rt.lean_sha256.to_ascii_lowercase(), dist_sha.to_ascii_lowercase());
+        let rt_sha = rt.lean_sha256.to_ascii_lowercase();
+        let pinned_for_triple =
+            dists.iter().any(|(k, v)| {
+                k.contains(rt.triple) && v.as_str().unwrap().eq_ignore_ascii_case(&rt_sha)
+            }) || compatible.iter().any(|(k, d)| k.contains(rt.triple) && *d == rt_sha);
+        assert!(
+            pinned_for_triple,
+            "{} runtime {rt_sha} is pinned for a version string of its triple",
+            rt.triple
+        );
         let mut keys = Vec::with_capacity(rt.libs.len());
         for &(rel, sha) in rt.libs {
             assert!(anneal_audit::is_sha256_hex(sha), "invalid sha256 for {}: {rel}", rt.triple);
