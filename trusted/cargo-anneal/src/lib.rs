@@ -113,8 +113,9 @@ pub use target::{
 pub use target::{TargetAuditRequest, TargetBindings, TargetModule, TargetRole};
 #[doc(hidden)]
 pub use toolchain::{
-    AdmittedToolchain, CandidateFeature, FOUNDATION_AXIOMS, LOCKED_LEAN_RUNTIMES,
-    LOCKED_LEAN_SHA256, LOCKED_LEAN_X86_64_LINUX_RUNTIME_LIBS, LOCKED_LEAN_X86_64_LINUX_SHA256,
+    AdmittedToolchain, CandidateFeature, FOUNDATION_AXIOMS, LOCKED_COMPATIBLE_LEAN_SHA256,
+    LOCKED_LEAN_RUNTIMES, LOCKED_LEAN_SHA256, LOCKED_LEAN_X86_64_LINUX_RUNTIME_LIBS,
+    LOCKED_LEAN_X86_64_LINUX_SHA256, LOCKED_SLEAN_X86_64_LINUX_SHA256,
     LOCKED_SYSROOT_FOUNDATION_MANIFEST_SHA256, LockedLeanRuntime, NdjsonComparatorTools,
     ParallelDagPlan, PreflightHeader, PreflightResult, TOOLCHAIN, TrustTier,
     UNPINNED_FOUNDATION_MODULES, default_compile_workers, default_lean_search_bases_from_env,

@@ -13,6 +13,11 @@
       "Init.Core"
     ]
   ],
+  "compatible_distributions": {
+    "Lean (version 4.35.0, x86_64-unknown-linux-gnu, commit eb6cafb7290e8bd5f2937522d8d804f58f02bafc, Release)": [
+      "9da8a5cba9b47d5d841ffcf4eef532f4124d2b79e7c19aac5f05dd46d4bd8a73"
+    ]
+  },
   "distributions": {
     "Lean (version 4.35.0, aarch64-unknown-linux-gnu, commit eb6cafb7290e8bd5f2937522d8d804f58f02bafc, Release)": "72d674b469a5732f69b4d6408c215040c227cc25b4c6b7c7826c16fe19e088b3",
     "Lean (version 4.35.0, arm64-apple-darwin24.6.0, commit eb6cafb7290e8bd5f2937522d8d804f58f02bafc, Release)": "d1d9c26a539f54fe839d2aa7760bf1ac1dd76a30b26e2c9684bebf2900038fcf",
